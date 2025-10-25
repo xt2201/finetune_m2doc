@@ -1,0 +1,41 @@
+# Core dependencies for M2Doc Document Layout Analysis
+# Install with: pip install -U -r requirements.txt
+
+# Deep Learning Frameworks
+torch>=2.1.0
+torchvision>=0.16.0
+
+# MMDetection Stack (required for M2Doc)
+# Note: mmdet is installed from M2Doc/mmdetection source via setup_mmdet.sh
+mmcv>=2.0.1,<2.2.0
+mmengine>=0.10.3,<1.0.0
+
+# Computer Vision & Image Processing
+opencv-python>=4.7.0
+pillow>=9.5.0
+
+# Scientific Computing
+numpy>=1.24.0
+scipy>=1.10.0
+
+# Visualization
+matplotlib>=3.7.0
+rich>=13.0.0  # Professional progress bar and terminal output
+
+# NLP/Transformers (for M2Doc text features)
+transformers>=4.35.0
+datasets>=2.18.0
+huggingface_hub>=0.20.0
+
+# OCR Engine (for text bbox extraction)
+easyocr>=1.7.0
+
+# Utilities
+gdown>=4.7.0
+tqdm>=4.65.0
+pyyaml>=6.0
+
+# Additional dependencies for MMDetection
+pycocotools>=2.0.6
+shapely>=2.0.0
+terminaltables>=3.1.0

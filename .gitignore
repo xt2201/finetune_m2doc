@@ -1,0 +1,29 @@
+# Project-wide ignores
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Training artifacts
+work_dirs/
+output/
+logs/
+cache/
+checkpoints_cache/
+
+# Large data assets (downloaded automatically)
+data/
+data_infer/
+data_test_stream/
+
+# Configuration (contains sensitive info)
+config.yml
+
+# Documentation (generated or temporary)
+docs/
+*.md.bak
+GITHUB_PUSH_SUMMARY.md
+
+# Temporary files
+*.tmp
+*.log
+.cleanup_list.txtM2Doc/

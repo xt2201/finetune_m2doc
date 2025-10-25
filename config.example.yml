@@ -1,0 +1,159 @@
+# Copy this file to `config.yml` and adjust values as needed.
+# All secrets are read from environment variables rather than stored in plain text.
+
+
+wandb:
+  enabled: true                                     # Disable wandb when running offline
+  api_key: 
+  project: finetune_m2doc
+
+huggingface:
+  api_key: 
+  repo_id: xt2201/finetune_m2doc
+  repo_type: model
+  revision: main
+  folder: checkpoint
+
+hf_dataset:
+  enabled: true
+  repo_id: "xt2201/fci_doclayout"
+  splits:
+    train: "train"
+    val: "validation"
+    test: "test"
+  local_root: "data"
+  force_download: false
+  token_env: "HF_TOKEN"
+  classes:
+    - text
+    - title
+    - list-item
+    - table
+    - figure
+    - form
+    - footnote
+    - useless
+    - header
+    - footer
+
+training:
+  model_config: "M2Doc/mmdetection/m2doc_config/dino-4scale_w_m2doc_r50_vi_10class.py"
+  work_dir: "work_dirs/m2doc_finetune"
+  run_name: null                              # Optional custom wandb run name
+  val_interval: 1                             # Validate every N epochs (set null to keep config default)
+  log_interval: 100                            # Logging interval in iterations
+  num_viz_samples: 5                          # Number of validation samples visualised in wandb
+  viz_interval: 1                             # Visualisation frequency per validation run (legacy epoch-based control)
+  score_thr: 0.3                              # Score threshold when drawing predictions
+  val_step_interval: 1000                       # Run validation every N training iterations (0 to disable)
+  val_step_warmup_iters: 0                     # Skip step-based validation until this many iterations completed
+  val_step_skip_last: true                     # Avoid triggering step validation on the final iter of each epoch
+  viz_step_interval: 1000                       # Desired step cadence for wandb visualisations (requires step validation)
+  seed: 42                                    # Random seed for reproducibility
+  resume: true                              # Resume from latest checkpoint in work_dir
+  resume_from_best: true                    # Continue training from the best checkpoint when available
+  best_checkpoint_glob: "best_*.pth"          # Pattern used to locate best checkpoints
+  use_doclaynet: false                       # Legacy DocLayNet augmentation (disabled when using HF dataset)
+  max_epochs: 12                              # Total number of training epochs
+  checkpoint:
+    interval: 1                               # Checkpoint save interval (epochs)
+    save_best: "coco/bbox_mAP_50"             # Metric key used to determine the best checkpoint
+    rule: "greater"                          # Whether higher metric values are better
+    max_keep_ckpts: 3                         # Max number of checkpoints to keep
+  train_dataloader:
+    batch_size: 1
+    num_workers: 8
+    persistent_workers: true
+  val_dataloader:
+    batch_size: 1
+    num_workers: 8
+    persistent_workers: true
+    drop_last: false
+  test_dataloader:
+    batch_size: 1
+    num_workers: 8
+    persistent_workers: true
+    drop_last: false
+  optim_wrapper:
+    type: OptimWrapper
+    optimizer:
+      type: AdamW
+      lr: 0.0001
+      weight_decay: 0.0001
+    clip_grad:
+      max_norm: 0.1
+      norm_type: 2
+    paramwise_cfg:
+      custom_keys:
+        backbone:
+          lr_mult: 0.1
+  auto_scale_lr:
+    base_batch_size: 16
+  train_cfg:
+    type: EpochBasedTrainLoop
+    max_epochs: 12
+    val_interval: 1
+  param_scheduler:
+    - type: MultiStepLR
+      begin: 0
+      end: 12
+      by_epoch: true
+      milestones: [11]
+      gamma: 0.1
+
+inference:
+  default_model: "dino_r50"                   # Default model identifier
+  confidence_threshold: 0.3                   # Score threshold when visualising detections (0.3-0.5 recommended for finetuned models)
+  use_gpu: true                               # Prefer GPU for inference when available
+  languages: ['en', 'vi']                     # OCR languages
+  output_path: "output/output_visualization.png"     # Output file for standard pipeline visualisations
+  models:
+    cascade_r50:
+      checkpoint: "cascade_maskrcnn_r50_epoch12.pth"
+      config: "mmdetection/m2doc_config/cascade_mask_rcnn_w_m2doc_r50_doclaynet_12epoch.py"
+      source:
+        type: "gdrive"
+        id: "14cf3cmVMWTG8g6w0qMd_lkKYfyR0EDX-"
+    cascade_r101:
+      checkpoint: "cascade_maskrcnn_r101_epoch36.pth"
+      config: "mmdetection/m2doc_config/cascade_mask_rcnn_w_m2doc_r101_doclaynet_36epoch.py"
+      source:
+        type: "gdrive"
+        id: "1VB7077QEsPYOczrPP7Q5OVmZs941wdHI"
+    dino_r50:
+      checkpoint: "dino_r50_epoch12.pth"
+      config: "mmdetection/m2doc_config/dino-4scale_w_m2doc_r50_doclaynet_12epoch.py"
+      source:
+        type: "gdrive"
+        id: "11ZwmLLqz-SaehUIsuZg5incXOTgqeIwF"
+    dino_r101:
+      checkpoint: "dino_r101_epoch36.pth"
+      config: "mmdetection/m2doc_config/dino-4scale_w_m2doc_r101_doclaynet_36epoch.py"
+      source:
+        type: "gdrive"
+        id: "1X8N1TYB1vsQ1O1skvbq9JDCP0Kk2LBkx"
+  quick_test:
+    model: "dino_r50"                         # Model used in quick test mode
+    image: "data_infer/p31.png"             # Relative path to demo image
+    output_path: "output/p31.png"     # Output file for quick test visualisations
+
+doclaynet:
+  dataset_name: "pierreguillou/DocLayNet-base"   # Hugging Face dataset identifier (unused, downloads from IBM Cloud)
+  output_root: "data/doclaynet_hf"               # Local cache for converted DocLayNet files
+  splits: ["train"]                              # Splits to download and normalise
+  train_split: "train"                           # Split merged into training loader
+  cache_dir: null                                 # Optional Hugging Face cache directory (unused)
+  force: false                                    # Rebuild even when cached files exist
+  skip_ocr: false                                 # If true, create empty OCR stubs; if false, run EasyOCR on all images (slow!)
+
+ocr:
+  model: easydocr
+  easydocr:
+    lang: ['en', 'vi']
+    gpu: true
+    paragraph: true
+  deepseek_ocr:
+    model_name: "deepseek-ai/DeepSeek-OCR" # link huggingface model: https://huggingface.co/deepseek-ai/DeepSeek-OCR
+    device: "cuda"
+    batch_size: 4
+    use_fp16: true
