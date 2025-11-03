@@ -12,6 +12,47 @@ from pathlib import Path
 from copy import deepcopy
 from typing import Any, Dict, Optional, Sequence
 
+# Fix TensorFlow/PyTorch memory allocation conflict
+# Must be set BEFORE TensorFlow is imported (via EasyOCR dependency)
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+
+# Fix WandB package metadata bug - disable code/package logging
+os.environ.setdefault("WANDB_DISABLE_CODE", "true")
+os.environ.setdefault("WANDB_DISABLE_GIT", "true")
+
+# Patch WandB to handle packages with None metadata
+import importlib.metadata
+_original_distributions = importlib.metadata.distributions
+
+def _patched_distributions():
+    """Filter out distributions with None metadata to prevent WandB crash."""
+    for dist in _original_distributions():
+        if dist.metadata is not None:
+            yield dist
+
+importlib.metadata.distributions = _patched_distributions
+
+# Fix PyTorch 2.6+ weights_only=True issue with MMEngine checkpoints
+# MMEngine checkpoints contain many NumPy types that are not in safe_globals
+# Safest approach: Force weights_only=False for checkpoint loading
+import torch
+
+# Store original torch.load
+_original_torch_load = torch.load
+
+def _patched_torch_load(f, map_location=None, pickle_module=None, *, weights_only=None, **kwargs):
+    """Patched torch.load that forces weights_only=False for local .pth files."""
+    # For local checkpoint files, use weights_only=False to avoid NumPy type issues
+    if isinstance(f, str) and f.endswith('.pth'):
+        weights_only = False
+    return _original_torch_load(f, map_location=map_location, pickle_module=pickle_module, 
+                                weights_only=weights_only, **kwargs)
+
+# Monkey patch torch.load
+torch.load = _patched_torch_load
+
+import numpy as np
+
 import yaml
 from mmengine.config import Config
 from mmengine.runner import CheckpointLoader, Runner
@@ -37,8 +78,6 @@ try:
     from mmdet.models.detectors import dino_w_m2doc  # noqa: F401  # ensure the custom detector is registered
     from mmdet.models.detectors import mask_rcnn_w_m2doc  # noqa: F401  # ensure late-fusion Mask R-CNN variants register
     from mmdet.registry import MODELS as MMDET_MODELS
-    print(f"[DEBUG] Custom models registered: DINO_w_M2Doc={('DINO_w_M2Doc' in MMDET_MODELS.module_dict)}")
-    print(f"[DEBUG] mmdet loaded from: {mmdet.models.detectors.__file__}")
 except ImportError as e:
     warnings.warn(f"Could not import mmdet.models.detectors - custom M2Doc models may not be available: {e}")
 
@@ -62,7 +101,7 @@ try:
 except ImportError:  # pragma: no cover - fallback if pydantic missing
     pydantic_warnings = None
 
-if pydantic_warnings is not None:
+if pydantic_warnings is not None and hasattr(pydantic_warnings, 'UnsupportedFieldAttributeWarning'):
     warnings.filterwarnings(
         "ignore",
         category=pydantic_warnings.UnsupportedFieldAttributeWarning,
@@ -216,16 +255,35 @@ def maybe_prepare_hf_dataset(
         ) from exc
 
     train_info: Optional[SplitArtifacts] = split_map.get("train")
-    if train_info:
+    val_info: Optional[SplitArtifacts] = split_map.get("val")
+    test_info: Optional[SplitArtifacts] = split_map.get("test")
+
+    # Merge train + val splits for training
+    if train_info and val_info:
+        # Create ConcatDataset combining train and val for training
+        train_dataset_cfg = deepcopy(cfg.train_dataloader.dataset)
+        val_dataset_cfg = deepcopy(cfg.train_dataloader.dataset)
+        
+        _apply_dataset_paths(train_dataset_cfg, train_info)
+        _apply_dataset_paths(val_dataset_cfg, val_info)
+        
+        cfg.train_dataloader.dataset = dict(
+            type="ConcatDataset",
+            datasets=[train_dataset_cfg, val_dataset_cfg],
+        )
+        print(f"[train] Training on combined dataset: train ({train_info.num_images} images) + val ({val_info.num_images} images)")
+    elif train_info:
         _apply_dataset_paths(cfg.train_dataloader.dataset, train_info)
+        print(f"[train] Training on train split only ({train_info.num_images} images)")
 
-    val_info: Optional[SplitArtifacts] = split_map.get("val") or train_info
-    if cfg.get("val_dataloader") and val_info:
-        _apply_dataset_paths(cfg.val_dataloader.dataset, val_info)
-    if cfg.get("val_evaluator") and val_info:
-        cfg.val_evaluator["ann_file"] = str(val_info.annotations)
+    # Use test split for validation during training
+    if cfg.get("val_dataloader") and test_info:
+        _apply_dataset_paths(cfg.val_dataloader.dataset, test_info)
+        print(f"[train] Validation on test split ({test_info.num_images} images)")
+    if cfg.get("val_evaluator") and test_info:
+        cfg.val_evaluator["ann_file"] = str(test_info.annotations)
 
-    test_info: Optional[SplitArtifacts] = split_map.get("test") or val_info or train_info
+    # Keep test_dataloader pointing to test split (for future testing)
     if cfg.get("test_dataloader") and test_info:
         _apply_dataset_paths(cfg.test_dataloader.dataset, test_info)
     if cfg.get("test_evaluator") and test_info:

@@ -38,6 +38,7 @@ def download_checkpoint_from_huggingface(
     hf_cfg: Dict[str, Any],
     work_dir: Path,
     pattern: str = "best_*.pth",
+    prefer_latest: bool = True,
 ) -> Optional[Path]:
     """Download best checkpoint from HuggingFace Hub if not available locally.
     
@@ -45,6 +46,7 @@ def download_checkpoint_from_huggingface(
         hf_cfg: HuggingFace configuration dictionary
         work_dir: Local work directory where checkpoint should be saved
         pattern: Glob pattern to match checkpoint files
+        prefer_latest: If True, prefer epoch_*.pth with highest epoch number
         
     Returns:
         Path to downloaded checkpoint or None if download failed
@@ -54,13 +56,14 @@ def download_checkpoint_from_huggingface(
         
     try:
         from huggingface_hub import HfApi, hf_hub_download
+        import re
         
         repo_id = hf_cfg["repo_id"]
         repo_type = hf_cfg.get("repo_type", "model")
         revision = hf_cfg.get("revision", "main")
         folder = hf_cfg.get("folder", "checkpoint")
         
-        print(f"[checkpoint] Checking HuggingFace repo '{repo_id}' for best checkpoint...")
+        print(f"[checkpoint] Checking HuggingFace repo '{repo_id}' for checkpoints...")
         
         api = HfApi()
         
@@ -75,22 +78,45 @@ def download_checkpoint_from_huggingface(
             print(f"[checkpoint] Could not access HuggingFace repo: {e}")
             return None
         
-        # Filter checkpoint files matching the pattern
+        # Filter checkpoint files
         checkpoint_files = []
         prefix = f"{folder}/" if folder else ""
-        for file_path in repo_files:
-            if file_path.startswith(prefix):
-                filename = file_path[len(prefix):]
-                if fnmatch.fnmatch(filename, pattern):
-                    checkpoint_files.append(file_path)
         
+        # First try to find epoch_*.pth files if prefer_latest is True
+        if prefer_latest:
+            epoch_pattern = "epoch_*.pth"
+            for file_path in repo_files:
+                if file_path.startswith(prefix):
+                    filename = file_path[len(prefix):]
+                    if fnmatch.fnmatch(filename, epoch_pattern):
+                        # Extract epoch number
+                        match = re.search(r'epoch_(\d+)\.pth', filename)
+                        if match:
+                            epoch_num = int(match.group(1))
+                            checkpoint_files.append((file_path, epoch_num, filename))
+            
+            if checkpoint_files:
+                # Sort by epoch number (descending) and take the highest
+                checkpoint_files.sort(key=lambda x: x[1], reverse=True)
+                checkpoint_file, epoch_num, filename = checkpoint_files[0]
+                print(f"[checkpoint] Found latest epoch checkpoint: {filename} (epoch {epoch_num})")
+            else:
+                print(f"[checkpoint] No epoch_*.pth found, falling back to pattern '{pattern}'")
+                checkpoint_files = []
+        
+        # If no epoch checkpoints found, use the provided pattern
         if not checkpoint_files:
-            print(f"[checkpoint] No checkpoint matching pattern '{pattern}' found in HuggingFace repo.")
-            return None
-        
-        # Download the first matching checkpoint
-        checkpoint_file = checkpoint_files[0]
-        filename = checkpoint_file.split("/")[-1]
+            for file_path in repo_files:
+                if file_path.startswith(prefix):
+                    filename = file_path[len(prefix):]
+                    if fnmatch.fnmatch(filename, pattern):
+                        checkpoint_files.append((file_path, 0, filename))
+            
+            if not checkpoint_files:
+                print(f"[checkpoint] No checkpoint matching pattern '{pattern}' found in HuggingFace repo.")
+                return None
+            
+            checkpoint_file, _, filename = checkpoint_files[0]
         
         print(f"[checkpoint] Downloading checkpoint '{filename}' from HuggingFace...")
         
@@ -286,8 +312,9 @@ def resolve_resume(
     This function handles the logic for finding and validating checkpoints for resume:
     1. Check explicit resume_from path
     2. Check latest.pth in work_dir
-    3. Download from HuggingFace if resume_from_best is enabled
-    4. Validate checkpoint hasn't completed training
+    3. Check best_*.pth in work_dir if resume_from_best is enabled
+    4. Download from HuggingFace if resume_from_best is enabled and no local checkpoint
+    5. Validate checkpoint hasn't completed training
     
     Args:
         cfg: MMEngine configuration object
@@ -296,6 +323,7 @@ def resolve_resume(
         hf_cfg: HuggingFace configuration dictionary
     """
     resume_requested = bool(training_cfg.get("resume", False))
+    resume_from_best = bool(training_cfg.get("resume_from_best", False))
     explicit_resume = training_cfg.get("resume_from")
     candidate_paths: list[Path] = []
 
@@ -308,18 +336,28 @@ def resolve_resume(
     latest_ckpt = work_dir / "latest.pth"
     if resume_requested:
         candidate_paths.append(latest_ckpt)
+    
+    # If resume_from_best is enabled, also check for local best_*.pth files
+    # This prioritizes local best checkpoints over downloading from HuggingFace
+    if resume_requested and resume_from_best:
+        pattern = training_cfg.get("best_checkpoint_glob", "best_*.pth")
+        local_best = find_best_checkpoint(work_dir, pattern)
+        if local_best:
+            candidate_paths.append(local_best)
 
     chosen_path: Optional[Path] = None
     for path in candidate_paths:
         if path.exists():
             chosen_path = path.resolve()
+            print(f"[checkpoint] Found local checkpoint: {chosen_path.name}")
             break
 
     # If no local checkpoint found and resume_from_best is enabled, try downloading from HuggingFace
-    if chosen_path is None and resume_requested:
-        if bool(training_cfg.get("resume_from_best", False)) and hf_cfg:
+    if chosen_path is None and resume_requested and resume_from_best:
+        if hf_cfg:
             pattern = training_cfg.get("best_checkpoint_glob", "best_*.pth")
-            downloaded_path = download_checkpoint_from_huggingface(hf_cfg, work_dir, pattern)
+            # Prefer latest epoch checkpoint from HuggingFace (epoch_7.pth > epoch_5.pth > best_epoch_0.pth)
+            downloaded_path = download_checkpoint_from_huggingface(hf_cfg, work_dir, pattern, prefer_latest=True)
             if downloaded_path:
                 chosen_path = downloaded_path
             else:
@@ -350,8 +388,16 @@ def resolve_resume(
             cfg.load_from = str(chosen_path)
         return
 
+    # CRITICAL: Remove load_from to prevent conflict with resume_from
+    # MMEngine prioritizes load_from from base config over resume_from
+    if cfg.get("load_from") is not None:
+        print(f"[checkpoint] Removing load_from '{cfg.load_from}' to enable resume")
+        cfg.pop("load_from", None)
+    
     cfg.resume = True
     cfg.resume_from = str(chosen_path)
+    print(f"[checkpoint] Will resume training from '{chosen_path.name}'")
+
 
 
 def validate_resume_checkpoint(cfg: Config, work_dir: Path) -> None:

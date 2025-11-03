@@ -120,8 +120,14 @@ def update_default_hooks(cfg: Config, log_interval: int, checkpoint_overrides: D
     cfg.setdefault("default_hooks", {})
     cfg.default_hooks.setdefault("logger", {})
     
-    # Disable default logger to reduce verbosity
-    cfg.default_hooks["logger"] = None
+    # Configure logger hook for WandB metric logging
+    # Keep it enabled but reduce verbosity by increasing interval
+    cfg.default_hooks["logger"] = dict(
+        type="LoggerHook",
+        interval=log_interval,
+        log_metric_by_epoch=True,
+        ignore_last=False,
+    )
     
     # Add rich progress bar hook for better visualization
     cfg.default_hooks.setdefault("timer", dict(type="IterTimerHook"))

@@ -67,6 +67,9 @@ def visualize_results(
 
     colors = plt.cm.tab20(np.linspace(0, 1, len(_LABEL_MAP)))
     boxes_filtered, scores_filtered, labels_filtered = _filter_detections(boxes, scores, labels, threshold)
+    boxes_filtered, scores_filtered, labels_filtered = _deduplicate_detections(
+        boxes_filtered, scores_filtered, labels_filtered
+    )
 
     if len(scores_filtered) == 0:
         print("No detections found!")
@@ -93,6 +96,33 @@ def _filter_detections(boxes, scores, labels, threshold):
 
     valid = scores > threshold
     return boxes[valid], scores[valid], labels[valid].astype(int)
+
+
+def _deduplicate_detections(boxes, scores, labels, *, decimals: int = 2):
+    """Keep only the highest scoring label per bounding box.
+
+    Bounding boxes are rounded to ``decimals`` places to stabilise floating point
+    noise before grouping. This ensures that duplicated detections that share the
+    same spatial coordinates only render once with their highest confidence
+    label.
+    """
+
+    if len(scores) == 0:
+        return boxes, scores, labels
+
+    best_by_box: Dict[tuple, tuple] = {}
+    for idx, box in enumerate(boxes):
+        key = tuple(np.round(box, decimals=decimals))
+        current_score = scores[idx]
+        current_label = int(labels[idx])
+        stored = best_by_box.get(key)
+        if stored is None or current_score > stored[0]:
+            best_by_box[key] = (current_score, current_label, idx)
+
+    selected_indices = [value[2] for value in best_by_box.values()]
+    selected_indices.sort()
+
+    return boxes[selected_indices], scores[selected_indices], labels[selected_indices]
 
 
 def _draw_single_detection(ax, box, score, label, colors) -> None:

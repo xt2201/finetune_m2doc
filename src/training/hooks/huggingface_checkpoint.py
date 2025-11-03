@@ -216,13 +216,57 @@ class HuggingFaceCheckpointHook(Hook):
         if config_file.exists():
             shutil.copy2(config_file, checkpoint_dir / "config.py")
 
-        # Create metadata file
+        # Create metadata file with all metrics
         metadata = {
             "epoch": runner.epoch,
             "iter": runner.iter,
-            self.metric_key: float(metric_value),
             "checkpoint_file": latest_ckpt.name,
         }
+        
+        # Add all COCO metrics
+        coco_metrics = [
+            "coco/bbox_mAP",
+            "coco/bbox_mAP_50", 
+            "coco/bbox_mAP_75",
+            "coco/bbox_mAP_s",
+            "coco/bbox_mAP_m",
+            "coco/bbox_mAP_l",
+        ]
+        for metric_name in coco_metrics:
+            if metric_name in metrics:
+                metadata[metric_name] = float(metrics[metric_name])
+        
+        # Add per-class metrics
+        per_class_metrics = {}
+        for key, value in metrics.items():
+            if key.startswith("coco/") and "_" in key:
+                parts = key.split("/")[1].split("_")
+                if len(parts) >= 2:
+                    # Extract class name from metric key
+                    # e.g., "coco/bbox_mAP_50_text" -> class="text"
+                    metric_parts = []
+                    class_name_parts = []
+                    found_class = False
+                    
+                    for part in parts:
+                        if part in ["bbox", "mAP", "mAP50", "mAP75"] or part.isdigit():
+                            if not found_class:
+                                metric_parts.append(part)
+                        else:
+                            found_class = True
+                            class_name_parts.append(part)
+                    
+                    if class_name_parts:
+                        class_name = "_".join(class_name_parts)
+                        metric_type = "_".join(metric_parts).replace("bbox_", "")
+                        
+                        if class_name not in per_class_metrics:
+                            per_class_metrics[class_name] = {}
+                        per_class_metrics[class_name][metric_type] = float(value)
+        
+        if per_class_metrics:
+            metadata["per_class_metrics"] = per_class_metrics
+        
         metadata_file = checkpoint_dir / "metadata.json"
         with open(metadata_file, "w") as f:
             json.dump(metadata, f, indent=2)
